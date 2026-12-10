@@ -98,6 +98,94 @@ class BridgeError(RuntimeError):
     """The browser could not perform the fetch at all."""
 
 
+def cdp_failure_reason(endpoint: str, timeout: float = 15.0) -> Optional[str]:
+    """Why a CDP endpoint refused the WebSocket upgrade, as its body says.
+
+    Playwright and pyppeteer report only "500 Internal Server Error"; the
+    Scraping Browser puts the reason (`profile_locked`, `proxy_error`,
+    `proxy_timeout`, `browser_timeout`) in the body of that 500, and README's
+    troubleshooting is keyed on exactly those words. One upgrade request
+    after a failed connect reads it; a refused upgrade opens no session.
+    """
+    try:
+        import requests
+        url = re.sub(r"^ws(s?)://", r"http\1://", endpoint or "")
+        if not url.startswith("http"):
+            return None
+        with requests.get(url, timeout=timeout, stream=True, headers={
+                "Connection": "Upgrade", "Upgrade": "websocket",
+                "Sec-WebSocket-Version": "13",
+                "Sec-WebSocket-Key": "dGhlIHNhbXBsZSBub25jZQ=="}) as r:
+            if r.status_code == 101:
+                return None
+            text = r.raw.read(300, decode_content=True).decode("utf-8", "replace")
+            text = mask_text(text.strip())
+            return f"HTTP {r.status_code}: {text}" if text else f"HTTP {r.status_code}"
+    except Exception:  # noqa: BLE001 - best effort; the original error stands
+        return None
+
+
+def describe_cdp_failure(endpoint: str, exc: Exception) -> str:
+    """The connect error, plus the endpoint's own reason when it gave one."""
+    msg = f"could not connect to --cdp-endpoint: {type(exc).__name__}: {mask_text(str(exc))}"
+    reason = cdp_failure_reason(endpoint)
+    if reason:
+        msg += f" — endpoint says {reason}"
+        if "profile_locked" in reason:
+            msg += (" (another connection holds this profile; wait about a "
+                    "minute or use a different profile id)")
+    return msg
+
+
+# --- headless identity ------------------------------------------------------
+# Measured 2026-12-10 on one GB exit: /gb/ answered 403 (294 bytes) to headless
+# Chromium, and to curl sending a `HeadlessChrome/...` UA, while the same exit
+# served `--headful` and `--fingerprint` runs. Renaming the UA alone is not
+# enough: `Sec-CH-UA` still names the `"HeadlessChrome"` brand. So a locally
+# launched headless browser reads its OWN UA and client hints and has them
+# re-emitted with that one word changed -- nothing else about it is altered.
+
+# Evaluated on a blank page; resolves to {ua, hints}.
+UA_PROBE_JS = """(async () => {
+  const d = navigator.userAgentData;
+  const hints = d ? await d.getHighEntropyValues(["architecture", "bitness",
+      "model", "platformVersion", "uaFullVersion", "fullVersionList", "wow64"])
+      : {};
+  return {ua: navigator.userAgent, hints: hints};
+})()"""
+
+
+def unheadless_override(info: Any) -> Optional[Dict[str, Any]]:
+    """CDP `Emulation.setUserAgentOverride` params from a UA_PROBE_JS result,
+    with `HeadlessChrome` renamed; None when the browser is not headless."""
+    if not isinstance(info, dict):
+        return None
+    ua = str(info.get("ua") or "")
+    if "HeadlessChrome" not in ua:
+        return None
+    hints = info.get("hints") if isinstance(info.get("hints"), dict) else {}
+
+    def brands(items):
+        return [{"brand": "Google Chrome" if b.get("brand") == "HeadlessChrome"
+                 else str(b.get("brand", "")), "version": str(b.get("version", ""))}
+                for b in (items or []) if isinstance(b, dict)]
+
+    meta = {
+        "brands": brands(hints.get("brands")),
+        "fullVersionList": brands(hints.get("fullVersionList")),
+        "fullVersion": str(hints.get("uaFullVersion") or ""),
+        "platform": str(hints.get("platform") or ""),
+        "platformVersion": str(hints.get("platformVersion") or ""),
+        "architecture": str(hints.get("architecture") or ""),
+        "model": str(hints.get("model") or ""),
+        "mobile": bool(hints.get("mobile")),
+        "bitness": str(hints.get("bitness") or ""),
+        "wow64": bool(hints.get("wow64")),
+    }
+    return {"userAgent": ua.replace("HeadlessChrome", "Chrome"),
+            "userAgentMetadata": meta}
+
+
 def make_fetch(evaluate: Callable[[str, str], Any],
                on_challenge: Optional[Callable[[str], bool]] = None
                ) -> Callable[[str], Fetched]:

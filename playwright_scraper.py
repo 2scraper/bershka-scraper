@@ -63,9 +63,8 @@ class PlaywrightDriver:
                 # blocking a page. Raised as RemoteAPIError so the family's
                 # exit-code contract can tell 5 from 1 and 3 — see
                 # output_writer.RemoteAPIError.
-                raise RemoteAPIError(
-                    "could not connect to --cdp-endpoint: "
-                    f"{type(exc).__name__}: {browser_bridge.mask_text(str(exc))}") from exc
+                raise RemoteAPIError(browser_bridge.describe_cdp_failure(
+                    self.args.cdp_endpoint, exc)) from exc
             # A connected browser already has its own context; making a new
             # one would leave the profile's cookies and exit behind.
             self._context = (self._browser.contexts[0] if self._browser.contexts
@@ -88,6 +87,21 @@ class PlaywrightDriver:
         self._page = self._context.new_page()
         if self._fp is not None:
             self._apply_ua_override(self._page, self._fp)
+        elif not self.args.cdp_endpoint and self.args.headless:
+            self._hide_headless(self._page)
+
+    def _hide_headless(self, page):
+        """See browser_bridge.unheadless_override: the browser's own identity
+        with `HeadlessChrome` renamed, in the UA and in the client hints."""
+        try:
+            override = browser_bridge.unheadless_override(
+                page.evaluate(browser_bridge.UA_PROBE_JS))
+            if override:
+                self._context.new_cdp_session(page).send(
+                    "Emulation.setUserAgentOverride", override)
+        except Exception as exc:  # noqa: BLE001
+            print("[!] could not rename the headless user agent: %s"
+                  % str(exc).splitlines()[0][:120], file=sys.stderr)
 
     # --- 2Captcha fingerprint (local browser only) ---------------------------
     # Fetched once per run; each fetch is billed.

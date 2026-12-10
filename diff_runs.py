@@ -229,6 +229,7 @@ def _check_comparable(args) -> bool:
     otherwise read as delisted products, and two markets as price changes.
     """
     problems = []
+    incomplete = False
     modes = {}
     for label, path in (("--old", args.old), ("--new", args.new)):
         status, meta = _run_status(path)
@@ -242,6 +243,7 @@ def _check_comparable(args) -> bool:
                 f"{label} ({path}) is a {mode!r} run, which this tool does "
                 f"not know how to diff.")
         if status != "complete":
+            incomplete = True
             problems.append(
                 f"{label} ({path}) was a {status!r} run — stopped after "
                 f"{meta.get('pages_completed')} of {meta.get('pages_requested')} "
@@ -258,9 +260,13 @@ def _check_comparable(args) -> bool:
     print("[!] Refusing to diff these two runs:")
     for line in problems:
         print(f"      {line}")
-    print("    Re-run the incomplete side, or pass --force to compare "
-          "anyway (added/removed will include rows that were simply never "
-          "fetched).")
+    # Only when a side really was incomplete: printed under a pure scope
+    # mismatch (two complete runs of different markets) it sent people
+    # re-running a run that had nothing wrong with it.
+    if incomplete:
+        print("    Re-run the incomplete side, or pass --force to compare "
+              "anyway (added/removed will include rows that were simply never "
+              "fetched).")
     return False
 
 

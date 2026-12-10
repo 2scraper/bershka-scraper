@@ -2190,14 +2190,17 @@ def test_remote_api_error():
     ok &= check("playwright_scraper's --cdp-endpoint connect failure raises "
                 "RemoteAPIError, not a bare PWError an uncaught crash would "
                 "swallow into exit 1",
-                "raise RemoteAPIError(" in pw_src and "could not connect to --cdp-endpoint" in pw_src)
+                "raise RemoteAPIError(browser_bridge.describe_cdp_failure(" in pw_src)
     se_src = open(os.path.join(REPO_ROOT, "selenium_scraper.py"), encoding="utf-8").read()
     ok &= check("selenium_scraper does the same for its own remote browser",
                 "raise RemoteAPIError(" in se_src and "could not connect to --cdp-endpoint" in se_src)
     pp_src = open(os.path.join(REPO_ROOT, "puppeteer_scraper.py"), encoding="utf-8").read()
     ok &= check("puppeteer_scraper's --cdp-endpoint connect failure raises "
                 "RemoteAPIError the same way",
-                "raise RemoteAPIError(" in pp_src and "could not connect to --cdp-endpoint" in pp_src)
+                "raise RemoteAPIError(browser_bridge.describe_cdp_failure(" in pp_src)
+    import browser_bridge as _bb
+    ok &= check("describe_cdp_failure keeps the 'could not connect' wording",
+                "could not connect to --cdp-endpoint" in inspect.getsource(_bb.describe_cdp_failure))
     return ok
 
 
@@ -4103,6 +4106,111 @@ def test_fingerprint_is_applied_to_a_real_local_chromium(skips):
     return ok
 
 
+def test_readme_run_2026_12_10():
+    group("defects from the 2026-12-10 README run stay fixed")
+    ok = True
+    import argparse as _ap
+    import html as _html
+    import inspect
+    import api_scraper
+    import scraper_api_client
+
+    # Scraper API, data_format raw: big JSON bodies came back as Chrome's
+    # JSON-viewer page with the JSON escaped inside <pre>.
+    payload = '{"products": [{"id": 1, "name": "a<b & c"}]}'
+    page = ('<html><head><script src="chrome-extension://x/i.js"></script>'
+            '</head><body><pre>%s</pre><div class="json-formatter-container">'
+            '</div></body></html>' % _html.escape(payload, quote=False))
+    ok &= check("JSON-viewer page unwraps to the JSON inside <pre>",
+                scraper_api_client.unwrap_json_viewer(page) == payload)
+    ok &= check("raw JSON passes through untouched",
+                scraper_api_client.unwrap_json_viewer(payload) == payload)
+    html_page = "<html><body><pre>not json</pre></body></html>"
+    ok &= check("an HTML page whose <pre> is not JSON is left alone",
+                scraper_api_client.unwrap_json_viewer(html_page) == html_page)
+
+    # split_credentials returns (url_without_credentials, creds|None); taking
+    # the FIRST element as "user" made Selenium refuse every proxy and CDP
+    # endpoint and gave pyppeteer the URL as its proxy username.
+    for name in ("selenium_scraper.py", "puppeteer_scraper.py"):
+        with open(os.path.join(REPO_ROOT, name), encoding="utf-8") as fh:
+            src = fh.read()
+        ok &= check("%s reads credentials from split_credentials()[1]" % name,
+                    "user, _ = proxy_pool.split_credentials" not in src
+                    and "user, password = proxy_pool.split_credentials" not in src)
+
+    # A robots refusal of the storefront is exit 3 (RobotsRefusal), not a
+    # SystemExit(str), which exits 1.
+    args = _ap.Namespace(site_locale="ru")
+    ok &= check("resolve_store refuses a robots-disallowed locale with RobotsRefusal",
+                _raises_type(catalog_walk.RobotsRefusal, api_scraper.resolve_store,
+                             args, None))
+    ok &= check("resolve_store raises no bare SystemExit",
+                "raise SystemExit" not in inspect.getsource(api_scraper.resolve_store))
+
+    # D8: a dead exit in a pool is left for the next one, not retried into.
+    import requests as _rq
+    import proxy_pool as _pp
+    pool = _pp.ProxyPool(["http://10.0.0.1:1", "http://10.0.0.2:1"])
+    fargs = _ap.Namespace(user_agent="ua", timeout=5)
+    seen = []
+
+    class _Resp:
+        status_code, text, content, headers = 200, "{}", b"{}", {}
+
+    real_get = _rq.Session.get
+
+    def fake_get(self, url, proxies=None, **kw):
+        seen.append(proxies["https"])
+        if proxies["https"].startswith("http://10.0.0.1"):
+            raise _rq.exceptions.ProxyError("dead exit")
+        return _Resp()
+    _rq.Session.get = fake_get
+    try:
+        got = api_scraper.build_fetch(fargs, pool)("https://www.bershka.com/x")
+        ok &= check("a ProxyError on one exit moves the request to the next exit",
+                    got.status == 200 and seen == ["http://10.0.0.1:1", "http://10.0.0.2:1"])
+        seen.clear()
+        single = _pp.ProxyPool(["http://10.0.0.1:1"])
+        ok &= check("...and with no other exit the error still reaches the caller",
+                    _raises_type(_rq.exceptions.ProxyError,
+                                 api_scraper.build_fetch(fargs, single),
+                                 "https://www.bershka.com/x"))
+    finally:
+        _rq.Session.get = real_get
+
+    # D10: Akamai's "Access Denied" page is a refusal of the request.
+    denied = ("<HTML><HEAD><TITLE>Access Denied</TITLE></HEAD><BODY><H1>Access "
+              "Denied</H1>You don't have permission to access \"x\" on this "
+              "server.<P>Reference&#32;&#35;18</BODY></HTML>")
+    ok &= check("'Access Denied' reads as a request refusal",
+                product_parser.is_request_refusal(denied))
+    ok &= check("the 195-byte 'Service Unavailable' does not",
+                not product_parser.is_request_refusal("<HTML><HEAD><TITLE>Service Unavailable"
+                                         "</TITLE></HEAD></HTML>"))
+
+    # D4: the headless override renames exactly the HeadlessChrome brand.
+    import browser_bridge as _bb
+    probe = {"ua": "Mozilla/5.0 (X) AppleWebKit/537.36 (KHTML, like Gecko) "
+                   "HeadlessChrome/159.0.0.0 Safari/537.36",
+             "hints": {"brands": [{"brand": "HeadlessChrome", "version": "159"},
+                                  {"brand": "Chromium", "version": "159"}],
+                       "platform": "macOS", "mobile": False}}
+    ov = _bb.unheadless_override(probe)
+    ok &= check("headless UA loses 'Headless' and nothing else",
+                ov and ov["userAgent"] == probe["ua"].replace("HeadlessChrome", "Chrome"))
+    ok &= check("Sec-CH-UA brand HeadlessChrome becomes Google Chrome",
+                ov and [b["brand"] for b in ov["userAgentMetadata"]["brands"]]
+                == ["Google Chrome", "Chromium"])
+    ok &= check("a headful browser gets no override",
+                _bb.unheadless_override({"ua": "Mozilla/5.0 Chrome/159", "hints": {}}) is None)
+
+    # D9: the endpoint's own reason is surfaced; never raises.
+    ok &= check("cdp_failure_reason is best effort (None for a non-URL)",
+                _bb.cdp_failure_reason("not a url") is None)
+    return ok
+
+
 def main() -> int:
     ok = True
     # Checks that could not run because an optional engine library is absent.
@@ -4168,6 +4276,7 @@ def main() -> int:
     ok &= test_ci_checks_is_actually_wired_up()
     ok &= test_dockerfile_copies_what_it_runs()
     ok &= test_sample_output()
+    ok &= test_readme_run_2026_12_10()
 
     print()
     if _failures:

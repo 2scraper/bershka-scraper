@@ -67,8 +67,9 @@ class SeleniumDriver:
     def start(self):
         options = Options()
         if self.args.cdp_endpoint:
-            user, _ = proxy_pool.split_credentials(self.args.cdp_endpoint)
-            if user:
+            # split_credentials -> (url_without_credentials, (user, pass) | None)
+            _, creds = proxy_pool.split_credentials(self.args.cdp_endpoint)
+            if creds:
                 raise browser_bridge.BridgeError(
                     "this --cdp-endpoint carries credentials and chromedriver "
                     "has nowhere to put them. Use playwright_scraper.py or "
@@ -79,8 +80,8 @@ class SeleniumDriver:
             if self.args.headless:
                 options.add_argument("--headless=new")
             if self.exit_url:
-                user, _ = proxy_pool.split_credentials(self.exit_url)
-                if user:
+                _, creds = proxy_pool.split_credentials(self.exit_url)
+                if creds:
                     raise browser_bridge.BridgeError(
                         "this proxy needs a username and password, and Selenium "
                         "cannot supply them. Refusing rather than leaving from "
@@ -100,6 +101,16 @@ class SeleniumDriver:
                     f"{type(exc).__name__}: {browser_bridge.mask_text(str(exc))}") from exc
             raise
         self.driver.set_page_load_timeout(self.args.timeout)
+        if not self.args.cdp_endpoint and self.args.headless:
+            # See browser_bridge.unheadless_override.
+            try:
+                info = self.driver.execute_script("return " + browser_bridge.UA_PROBE_JS)
+                override = browser_bridge.unheadless_override(info)
+                if override:
+                    self.driver.execute_cdp_cmd("Emulation.setUserAgentOverride", override)
+            except Exception as exc:  # noqa: BLE001
+                logger.warning("could not rename the headless user agent: %s",
+                               str(exc).splitlines()[0][:120])
 
     def navigate(self, url):
         self.driver.get(url)
@@ -165,6 +176,20 @@ def parse_args():
                         format="%(levelname)s %(name)s: %(message)s")
     if args.mode == "product" and not args.product_id:
         p.error("--mode product needs --product-id.")
+    # A configuration Selenium cannot use is a usage error (exit 2), not a
+    # remote failure (5). Both values may come from .env, so say how to
+    # override them for this run.
+    if args.cdp_endpoint and proxy_pool.split_credentials(args.cdp_endpoint)[1]:
+        p.error("this --cdp-endpoint / BERSHKA_CDP_ENDPOINT carries credentials, "
+                "which chromedriver cannot send. Use playwright_scraper.py or "
+                "puppeteer_scraper.py, or run with BERSHKA_CDP_ENDPOINT= to "
+                "launch a local browser.")
+    if not args.cdp_endpoint and not getattr(args, "proxy_file", None) \
+            and args.proxy and proxy_pool.split_credentials(args.proxy)[1]:
+        p.error("this proxy (--proxy / BERSHKA_PROXY) needs a username and "
+                "password, which Selenium cannot supply. Use an IP-whitelisted "
+                "or local credential-less exit, or playwright_scraper.py / "
+                "puppeteer_scraper.py.")
     return args
 
 

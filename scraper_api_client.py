@@ -38,6 +38,8 @@ visible to anyone who can run `ps`, and it lands in shell history.
 from __future__ import annotations
 
 import argparse
+import html
+import json
 import logging
 import re
 import sys
@@ -94,6 +96,35 @@ def target_status(body: dict):
     return legacy if isinstance(legacy, int) else 0
 
 
+_PRE_RE = re.compile(r"<pre[^>]*>(.*?)</pre>", re.S | re.I)
+
+
+def unwrap_json_viewer(text: str) -> str:
+    """The JSON body out of Chrome's JSON-viewer page, or `text` unchanged.
+
+    Measured 2026-12-10: with `data_format: raw` the API returned productsArray
+    bodies of 10-15 MB not as the JSON itself but as the page a browser renders
+    for it -- `<html><head><script src="chrome-extension://..."></script>...
+    <pre>{...}</pre><div class="json-formatter-container">` -- 3 of 3 times for
+    the same URL, while a one-product body came back raw. The JSON is intact
+    inside `<pre>`, HTML-escaped. Only a `<pre>` that parses as JSON is taken,
+    so a real HTML page is never rewritten.
+    """
+    if text.lstrip()[:1] in ("{", "[") or "<pre" not in text[:200_000].lower():
+        return text
+    match = _PRE_RE.search(text)
+    if not match:
+        return text
+    inner = html.unescape(match.group(1))
+    try:
+        json.loads(inner)
+    except ValueError:
+        return text
+    logger.info("unwrapped JSON from a JSON-viewer page (%d -> %d bytes)",
+                len(text), len(inner))
+    return inner
+
+
 def make_fetch(args):
     """A `fetch(url) -> Fetched` backed by one billable task per call."""
 
@@ -142,7 +173,7 @@ def make_fetch(args):
 
         body = response.json()
         upstream = target_status(body)
-        text = body.get("body") or ""
+        text = unwrap_json_viewer(body.get("body") or "")
         headers = body.get("headers") or {}
         logger.info("upstream HTTP %s (verdict %r), %d bytes", upstream,
                     body.get("status"), len(text))

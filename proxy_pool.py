@@ -400,8 +400,10 @@ def from_args(args) -> Optional[ProxyPool]:
 
     if proxy_file:
         if single:
-            logger.warning("--proxy-file and --proxy both given; using the file "
-                           "and ignoring the single --proxy.")
+            # `single` is --proxy OR BERSHKA_PROXY from .env; naming only the
+            # flag confused people who never typed it.
+            logger.warning("--proxy-file given; using the file and ignoring "
+                           "the single exit from --proxy / BERSHKA_PROXY.")
         proxies = load_proxy_file(proxy_file)
         logger.info("Loaded %d proxy exit(s) from %s, rotation: %s",
                     len(proxies), proxy_file, rotate)

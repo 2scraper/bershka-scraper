@@ -24,19 +24,20 @@ translation.
 
 ```bash
 # A category, by its trail through the site's own menu
-python3 api_scraper.py --category "WOMEN / Accessories / Bags and purses"
+python3 api_scraper.py --category "WOMEN / NEW COLLECTION / Bags and purses / Bags"
 
-# Every grid the menu lists — 507 of them on gb (2026-09-24), so mean it
+# Every grid the menu lists — 371 of them on gb (2026-12-10), so mean it.
+# The menu is the site's and it moves: check trails here before a run.
 python3 api_scraper.py --list-categories | head -40
 
 # One product, by the id its URL carries
 python3 api_scraper.py --mode product --product-id 229723104
 
 # A different locale: the store id is read off that storefront
-python3 api_scraper.py --site-locale de --category "DAMEN / SALE"
+python3 api_scraper.py --site-locale de --category "DAMEN / NEUE KOLLEKTION / Jeans"
 
 # No local browser at all, over 2Captcha's Scraper API
-python3 scraper_api_client.py --category "WOMEN / Clothes / Jeans" --max-grids 1
+python3 scraper_api_client.py --category "WOMEN / NEW COLLECTION / Jeans" --max-grids 1
 ```
 
 A run prints what it did and what it cost:
@@ -50,7 +51,7 @@ A run prints what it did and what it cost:
 ```
 
 `sample_output.json` / `.csv` in this repo are a real run, not a mock-up:
-131 rows, 36 columns, 131 of 131 priced.
+131 rows, 37 columns, 131 of 131 priced.
 
 ---
 
@@ -59,7 +60,9 @@ A run prints what it did and what it cost:
 ```bash
 pip install -r requirements.txt          # the API engines need nothing else
 pip install -r requirements-playwright.txt   # or -puppeteer / -selenium
+playwright install chromium              # the Playwright engine's browser
 cp .env.example .env                     # then fill in BERSHKA_PROXY
+pip install pytest                       # only for `pytest` under Tests
 ```
 
 Python 3.9+. The browser engines pin incompatible dependencies against each
@@ -71,29 +74,46 @@ other — install exactly one per environment, which is what CI does.
 
 ```bash
 # Walk a subtree instead of one grid; --max-grids bounds the work
-python3 api_scraper.py --category "WOMEN / Clothes" --max-grids 5
+python3 api_scraper.py --category "WOMEN / NEW COLLECTION / Accessories" --max-grids 5
 
 # Spread a long run over a pool of exits rather than one session
 python3 api_scraper.py --proxy-file proxylist.txt --proxy-shuffle \
-    --category "WOMEN / Accessories"
+    --category "WOMEN / NEW COLLECTION / Accessories"
 
 # A browser, either launched here or attached over CDP
-python3 playwright_scraper.py --category "WOMEN / Clothes / Jeans" --max-grids 1
+python3 playwright_scraper.py --category "WOMEN / NEW COLLECTION / Jeans" --max-grids 1
 python3 playwright_scraper.py --cdp-endpoint "$BERSHKA_CDP_ENDPOINT" \
-    --category "WOMEN / Clothes / Jeans" --max-grids 1
+    --category "WOMEN / NEW COLLECTION / Jeans" --max-grids 1
 
 # Bound the rows rather than the grids. A row is one SKU, so this is not a
-# product count — `--max-products` still works as the old spelling.
-python3 api_scraper.py --category "WOMEN / Clothes" --max-skus 500
+# product count — `--max-products` still works as the old spelling. A run
+# that stops at the cap is written with status `partial`, stop reason
+# `max_skus_reached`, and exits 6.
+python3 api_scraper.py --category "WOMEN / NEW COLLECTION" --max-skus 500
 
 # Write only CSV, and accept an empty result as the answer
-python3 api_scraper.py --category "MEN / Clothes / Polos" --format csv --allow-empty
+python3 api_scraper.py --category "MEN / NEW COLLECTION / View all / T-shirts and polo shirts" \
+    --format csv --allow-empty
 ```
 
-`--category` matches a menu **trail**, not a leaf name, so `"WOMEN / SALE"`
-means that whole subtree and `"Jeans"` means every jeans grid under any
-section. Without it a run walks all 507 grids; pair it with `--max-grids`
-unless you mean that.
+`--category` matches a menu **trail**, not a leaf name, so
+`"WOMEN / NEW COLLECTION"` means that whole subtree and `"Jeans"` means every
+jeans grid under any section. It is a substring of the trail, so it has to
+follow the menu as the site has it today — on 2026-12-10 the top level under
+`WOMEN` was `NEW COLLECTION`, `RECOMMENDED` and `Highlight`, and the
+`WOMEN / Clothes` / `WOMEN / SALE` trails of September no longer existed.
+Without it a run walks all 371 grids; pair it with `--max-grids` unless you
+mean that.
+
+A locally launched browser is run headless by default, and headless Chromium
+names itself: `HeadlessChrome` in the User-Agent and in `Sec-CH-UA`. On
+2026-12-10 the storefront answered that 403 (294 bytes) on an exit that served
+`--headful` normally. So the three browser engines, when they launch a
+headless browser themselves, re-send the browser's own UA and client hints
+with that one word renamed to `Chrome` / `Google Chrome` — nothing else
+changes. Measured on one exit the same minute: unchanged headless 403,
+renamed 3,977 rows (Playwright, Selenium and pyppeteer alike). Not applied
+over `--cdp-endpoint` or with `--fingerprint`, which bring their own.
 
 `tools/browser_profile_client.py` builds a Scraping Browser API connection
 string for `--cdp-endpoint`, optionally with your own exit attached to it:
@@ -124,7 +144,8 @@ Which exits are refused is not "residential good, datacentre bad" — it is
 per address. Measured over ten exits on 2026-09-20: **4 were refused
 outright**, 6 were served the storefront and answered the API. A bare GitHub
 runner, a datacentre address, was **not** refused and reached the API with no
-proxy at all. So the rule is that you need an address this edge accepts, and
+proxy at all on that day — though the canary's runner was refused (exit 3)
+on 2026-11-16 and served again on 2026-12-07. So the rule is that you need an address this edge accepts, and
 finding one is what a pool is for.
 
 Put one proxy URL in `BERSHKA_PROXY`, or a pool in a file:
@@ -169,10 +190,11 @@ robots.txt permits every one of them — see below.
 
 Breadth comes from the menu, which carried **507 grids** on `gb` on
 2026-09-24 (597 nodes are typed `grid`; the other 90 name a category key,
-answer 404 on the grid endpoint, and are skipped), not from
-paging: a grid returns its whole id list in one response and there is no
-cursor. `--category` matches a menu **trail**, so `"WOMEN / SALE"` means that
-whole subtree.
+answer 404 on the grid endpoint, and are skipped) — and **371** on
+2026-12-10, after the menu was reorganised (50 category-key nodes skipped) —
+not from paging: a grid returns its whole id list in one response and there
+is no cursor. `--category` matches a menu **trail**, so
+`"WOMEN / NEW COLLECTION"` means that whole subtree.
 
 ---
 
@@ -363,7 +385,16 @@ produced **131 rows each, the same SKU set, and zero differing fields** once
 
 Selenium cannot attach to an authenticated CDP endpoint and cannot
 authenticate a proxy — chromedriver has nowhere to put the credentials. It
-refuses rather than connecting as somebody else.
+refuses (exit 2) rather than connecting as somebody else. A credential-less
+exit (an IP-whitelisted proxy, or a local forwarder in front of one) works. A
+`BERSHKA_CDP_ENDPOINT` in `.env` is picked up by Selenium too; to launch a
+local browser instead, run it with `BERSHKA_CDP_ENDPOINT=` in the environment.
+
+pyppeteer downloads its own Chromium, an old x86_64 build that hung under
+Rosetta on an arm64 Mac. `puppeteer_scraper.py --chromium-path PATH` launches
+a Chrome of your choosing instead; proxy credentials go through CDP
+`Fetch.authRequired`, which current Chrome still supports (the older
+request-interception route was removed in Chrome 157).
 
 ### A 2Captcha fingerprint on a locally launched browser
 
@@ -375,7 +406,8 @@ client hints (`Sec-CH-UA*`, `navigator.userAgentData`), locale and
 WebGL vendor/renderer strings.
 
 ```bash
-python3 playwright_scraper.py --fingerprint --fp-country de --site-locale de --max-grids 1
+python3 playwright_scraper.py --fingerprint --fp-country de --site-locale de \
+    --category "DAMEN / NEUE KOLLEKTION / Jeans" --max-grids 1
 ```
 
 - `--fp-tags` takes one OS-family tag (default `Windows`), `--fp-country` an
@@ -451,7 +483,7 @@ the same request later is the same answer.
 ## Comparing two runs
 
 ```bash
-python3 diff_runs.py yesterday.json today.json
+python3 diff_runs.py --old yesterday.json --new today.json
 ```
 
 **It refuses two runs that did not cover the same ground.** Each run records
@@ -474,10 +506,14 @@ of 131 positions changed.
 
 ```bash
 docker build -t bershka-scraper .
-docker run --rm --env-file .env bershka-scraper --category "WOMEN / Clothes / Jeans"
+docker run --rm --env-file .env -v "$PWD/out:/out" bershka-scraper \
+    --category "WOMEN / NEW COLLECTION / Jeans" --max-grids 1 --out /out/jeans
 ```
 
-The image runs `api_scraper.py`, the primary engine here, so it is a
+Mount a directory and point `--out` into it: without `-v` the files are
+written inside the container, and `--rm` deletes them with it.
+
+The image runs `api_scraper.py`, the primary engine here, so its
 entrypoint needs no browser. The image also carries Playwright and its
 Chromium, so `--entrypoint python3 … playwright_scraper.py` works too; CI
 checks that Chromium launches in it. CI builds the image on every push, because nothing else in
@@ -512,6 +548,15 @@ request. No setting changes that; a different exit does. A residential address
 in Moscow was refused on every URL including `/robots.txt`, while a GitHub
 runner was not — it is the address, not the hosting type.
 
+A **420-byte** 403 titled "Access Denied" carries the same two headers but is
+a refusal of the *request*, not the address: on 2026-12-10 one exit served
+the default User-Agent and refused `python-requests/…` and `curl/…`. The run
+says so and points at `--user-agent` rather than at the exit.
+
+**Exit 4 on every example in this README.** The menu moves: compare
+`--list-categories` with the trail you passed. `--category` is a substring
+of the trail.
+
 **A 2 KB page where the storefront should be.** That is Akamai's interstitial,
 not a captcha and not a block — see above. `api_scraper.py` answers it and
 retries once. Retrying without answering it never clears it: 0 of 6 exits.
@@ -534,7 +579,9 @@ reading that list first.
 `browser_timeout`. A vendor-side failure, and transient: two failures then a
 3.0 s connect with no change in between. A profile also allows one live
 connection at a time, and a second run holding the same `pid` fails with
-`profile_locked`.
+`profile_locked`. The browser libraries report only "500 Internal Server
+Error"; the engines read the endpoint's own reason after a failed connect and
+print it (`endpoint says HTTP 500: profile_locked`).
 
 ---
 

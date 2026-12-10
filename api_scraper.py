@@ -172,13 +172,34 @@ def build_fetch(args, pool: Optional[proxy_pool.ProxyPool]):
         logger.info("interstitial verify -> HTTP %s", verified.status_code)
         return verified.status_code == 200
 
+    transport_errors = (requests.exceptions.ConnectionError,
+                        requests.exceptions.Timeout)
+
     def fetch(url: str) -> Fetched:
-        got = _once(url)
-        # An address that is refused stays refused; the pool exists for
-        # exactly this, and rotating is the only thing that can help.
-        if P.is_edge_refusal(got.status, got.text[:4000], got.headers):
-            if rotate(f"edge refusal on {url}"):
+        # One attempt per exit at most; rotate() also refuses once every exit
+        # has been tried. Each attempt answers the interstitial at most once
+        # (inside _once), so nothing here loops on a challenge.
+        attempts = (len(pool) if pool else 0) + 1
+        got = None
+        for attempt in range(attempts):
+            last = attempt == attempts - 1
+            try:
                 got = _once(url)
+            except transport_errors as exc:
+                # A dead or dropping exit (ProxyError, SSLError, timeout). With
+                # a pool, leave it rather than retrying into it: on 2026-12-10
+                # a dead exit in a --proxy-file pool lost its whole grid, and
+                # four working exits sat unused. Without one, the caller's
+                # bounded retry handles it as before.
+                if not last and rotate(f"{type(exc).__name__} on {url}"):
+                    continue
+                raise
+            # An address that is refused stays refused; the pool exists for
+            # exactly this, and rotating is the only thing that can help.
+            if (not last and P.is_edge_refusal(got.status, got.text[:4000], got.headers)
+                    and rotate(f"edge refusal on {url}")):
+                continue
+            return got
         return got
 
     fetch.rotate = rotate          # so per-page rotation can reach it
@@ -199,7 +220,9 @@ def resolve_store(args, fetch) -> P.StoreConfig:
 
     url = f"{P.BASE}/{args.site_locale}/"
     if not P.is_robots_allowed(url):
-        raise SystemExit(f"{url} is disallowed by robots.txt; refusing to fetch it.")
+        # RobotsRefusal, not SystemExit: README's exit table promises 3 for a
+        # robots refusal, and SystemExit(str) exits 1.
+        raise RobotsRefusal(f"{url} is disallowed by robots.txt; refusing to fetch it.")
     got = fetch(url)
     blob = P.store_id_from_page(got.text)
     if not blob or not blob.get("store_id"):
@@ -208,10 +231,10 @@ def resolve_store(args, fetch) -> P.StoreConfig:
         # different fix, and this engine met exactly that before it could
         # answer one.
         if P.is_self_clearing_challenge(got.text):
-            raise SystemExit(
+            raise RuntimeError(
                 f"{url} is still serving a self-clearing challenge after it "
                 f"was answered. Use a browser engine for this locale.")
-        raise SystemExit(
+        raise RuntimeError(
             f"could not read a store id out of {url} (HTTP {got.status}, "
             f"{len(got.body)} bytes). Known locales: "
             f"{', '.join(sorted(P.KNOWN_STORES))}.")
@@ -280,7 +303,8 @@ def scrape(args) -> int:
         return EXIT_BLOCKED
     except EdgeRefusal as exc:
         print(f"[!] {exc}")
-        print("[!] Change exit — a retry from this address will get the same 403.")
+        if "Access Denied" not in str(exc):
+            print("[!] Change exit — a retry from this address will get the same 403.")
         return EXIT_BLOCKED
     except Exception as exc:  # noqa: BLE001 - reported, then mapped to an exit code
         logger.error("%s: %s", type(exc).__name__, exc)

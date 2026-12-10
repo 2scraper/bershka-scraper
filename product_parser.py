@@ -160,6 +160,19 @@ def is_edge_refusal(status: Optional[int], body: str = "", headers: Optional[Dic
     return status == 403 and "service unavailable" in blob
 
 
+def is_request_refusal(body: str = "") -> bool:
+    """Akamai's "Access Denied" page rather than its flat address refusal.
+
+    Both carry `x-reference-error` and `akamai-cache-status: Error from
+    child`; only the body differs. Measured 2026-12-10 from one exit: the
+    default browser UA got 200, a `python-requests/...` or `curl/...` UA got
+    this 420-byte page, and the refused-address case is the 195-byte
+    "Service Unavailable" one.
+    """
+    text = (body or "").lower()
+    return "access denied" in text and "permission to access" in text
+
+
 # The interstitial's own handshake, as pure parsing. Measured on a real one
 # served 2026-09-20 (HTTP 200, 2,142 bytes):
 #

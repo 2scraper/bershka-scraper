@@ -105,7 +105,7 @@ jobs:
         run: |
           set +e
           python3 api_scraper.py \
-            --category "WOMEN / Accessories / Bags and purses" --max-grids 1 \
+            --category "WOMEN / NEW COLLECTION / Bags and purses / Bags" --max-grids 1 \
             --out canary_run
           echo "exit_code=$?" >> "$GITHUB_OUTPUT"
 

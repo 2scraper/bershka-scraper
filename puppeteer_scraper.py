@@ -67,9 +67,8 @@ class PuppeteerDriver:
             try:
                 self._browser = self._run(connect(browserWSEndpoint=self.args.cdp_endpoint))
             except Exception as exc:  # noqa: BLE001
-                raise RemoteAPIError(
-                    "could not connect to --cdp-endpoint: "
-                    f"{type(exc).__name__}: {browser_bridge.mask_text(str(exc))}") from exc
+                raise RemoteAPIError(browser_bridge.describe_cdp_failure(
+                    self.args.cdp_endpoint, exc)) from exc
             pages = self._run(self._browser.pages())
             self._page = pages[0] if pages else self._run(self._browser.newPage())
         else:
@@ -80,13 +79,55 @@ class PuppeteerDriver:
                 # --proxy-server would also put it in the process list.
                 server = proxy_pool.to_playwright(self.exit_url)["server"]
                 launch_args.append(f"--proxy-server={server}")
-            self._browser = self._run(launch(headless=self.args.headless,
-                                             args=launch_args))
+            options = {"headless": self.args.headless, "args": launch_args}
+            if getattr(self.args, "chromium_path", None):
+                # pyppeteer's own download is an old x86_64 Chromium; on an
+                # arm64 Mac it hung under Rosetta (2026-12-10).
+                options["executablePath"] = self.args.chromium_path
+            self._browser = self._run(launch(**options))
             self._page = self._run(self._browser.newPage())
-            user, password = proxy_pool.split_credentials(self.exit_url)
-            if user:
-                self._run(self._page.authenticate({"username": user,
-                                                   "password": password}))
+            # split_credentials -> (url_without_credentials, (user, pass) | None)
+            _, creds = proxy_pool.split_credentials(self.exit_url)
+            if creds:
+                self._run(self._answer_proxy_auth(*creds))
+            if self.args.headless:
+                self._run(self._hide_headless())
+
+    async def _answer_proxy_auth(self, user, password):
+        """Proxy credentials through CDP `Fetch.authRequired`.
+
+        `page.authenticate` rides on Network.setRequestInterception, which
+        Chrome 157+ removed, so with a current Chrome (--chromium-path) the
+        proxy's 407 went unanswered. The Fetch domain works on old and new.
+        """
+        client = self._page._client
+
+        def paused(event):
+            asyncio.ensure_future(client.send(
+                "Fetch.continueRequest", {"requestId": event["requestId"]}))
+
+        def auth(event):
+            asyncio.ensure_future(client.send("Fetch.continueWithAuth", {
+                "requestId": event["requestId"],
+                "authChallengeResponse": {"response": "ProvideCredentials",
+                                          "username": user,
+                                          "password": password}}))
+
+        client.on("Fetch.requestPaused", paused)
+        client.on("Fetch.authRequired", auth)
+        await client.send("Fetch.enable", {"handleAuthRequests": True,
+                                           "patterns": [{"urlPattern": "*"}]})
+
+    async def _hide_headless(self):
+        """See browser_bridge.unheadless_override."""
+        try:
+            override = browser_bridge.unheadless_override(
+                await self._page.evaluate(browser_bridge.UA_PROBE_JS, force_expr=True))
+            if override:
+                await self._page._client.send("Emulation.setUserAgentOverride", override)
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("could not rename the headless user agent: %s",
+                           str(exc).splitlines()[0][:120])
 
     def navigate(self, url):
         response = self._run(self._page.goto(
@@ -112,10 +153,26 @@ class PuppeteerDriver:
         self._run(asyncio.sleep(ms / 1000.0))
 
     def stop(self):
-        if self._browser:
-            self._run(self._browser.close())
-        if self._loop:
-            self._loop.close()
+        try:
+            if self._browser:
+                # A browser we connected to is somebody else's: disconnect,
+                # do not close it.
+                self._run(self._browser.disconnect() if self.args.cdp_endpoint
+                          else self._browser.close())
+        finally:
+            if self._loop:
+                # pyppeteer leaves its websocket reader tasks pending; closing
+                # the loop over them printed "Task was destroyed but it is
+                # pending!" and "Event loop is closed" tracebacks after a
+                # successful run (2026-12-10). Cancel and drain them first.
+                pending = [t for t in asyncio.all_tasks(self._loop) if not t.done()]
+                for task in pending:
+                    task.cancel()
+                if pending:
+                    self._loop.run_until_complete(
+                        asyncio.gather(*pending, return_exceptions=True))
+                self._loop.run_until_complete(self._loop.shutdown_asyncgens())
+                self._loop.close()
 
 
 def scrape(args) -> int:
@@ -134,6 +191,9 @@ def parse_args():
     browser_bridge.add_proxy_arguments(p)
     browser_bridge.add_browser_arguments(p)
     browser_bridge.add_captcha_arguments(p)
+    p.add_argument("--chromium-path", default=None, metavar="PATH",
+                   help="Launch this Chrome/Chromium binary instead of the "
+                        "one pyppeteer downloads (an old x86_64 build).")
     args = p.parse_args()
     env_config.apply(args, keys={
         "TWOCAPTCHA_KEY": "twocaptcha_key",

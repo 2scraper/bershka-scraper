@@ -214,6 +214,15 @@ def _get(fetch: Callable[[str], Fetched], url: str, result: WalkResult,
         result.bytes_read += len(got.body or b"")
 
         if P.is_edge_refusal(got.status, got.text[:4000], got.headers):
+            if P.is_request_refusal(got.text[:4000]):
+                # Same headers as the address refusal, different page: Akamai's
+                # "Access Denied" (~420 bytes) came back on 2026-12-10 for a
+                # python-requests User-Agent from an exit that served the
+                # default UA. Telling the operator to change exit was wrong.
+                raise EdgeRefusal(
+                    f"HTTP {got.status} 'Access Denied' from the edge for {url} — "
+                    f"the edge refused the REQUEST (User-Agent / headers), which "
+                    f"a different exit may not fix. Check --user-agent first.")
             raise EdgeRefusal(
                 f"HTTP {got.status} from the edge for {url} — this is the exit "
                 f"address being refused, not a challenge to wait out.")

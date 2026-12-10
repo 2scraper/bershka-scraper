@@ -5,8 +5,25 @@ This project follows [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [1.2.0] — 2026-12-10
+
+### Fixed
+
+- The site's menu was reorganised (`WOMEN / NEW COLLECTION / …`, 371 grids on `gb`): every README category example and the canary's category matched nothing and exited 4. Examples and the canary now use trails that exist.
+- `selenium_scraper.py` refused every proxy and every `--cdp-endpoint`, credentials or not, and `puppeteer_scraper.py` passed the proxy URL as its username: both read the wrong half of `split_credentials()`. Selenium now refuses only a credentialled proxy or endpoint, as a usage error (exit 2).
+- Headless browsers launched by the three engines were refused (403) by the storefront for naming themselves `HeadlessChrome`; they now re-send their own UA and client hints with that word renamed.
+- `scraper_api_client.py`: large `productsArray` bodies arrived as Chrome's JSON-viewer page and were lost as `schema_error` (exit 6); the JSON is now taken out of its `<pre>`.
+- A robots.txt refusal of a locale's storefront exits 3, as documented, instead of 1.
+- With a proxy pool, a dead or dropping exit is left for the next exit instead of losing the page.
+- An Akamai "Access Denied" 403 is reported as a refusal of the request (`--user-agent`), not of the exit address.
+- `diff_runs.py` suggests re-running only when a side was actually incomplete; README shows `--old` / `--new`.
+- pyppeteer over CDP disconnects instead of closing the remote browser and no longer prints asyncio tracebacks on exit; proxy credentials go through CDP `Fetch.authRequired`, which current Chrome still supports.
+
 ### Added
 
+- `puppeteer_scraper.py --chromium-path` to launch a Chrome of your choosing.
+- CDP connect failures print the endpoint's own reason (`profile_locked`, `proxy_error`).
+- `tools/browser_profile_client.py accounts` lists only accounts, with proxy mode, country and profile count.
 - `playwright_scraper.py --fingerprint` (with `--fp-tags`, `--fp-country`, `--fp-refresh`) fetches a profile from the 2Captcha Fingerprint API and applies it to the locally launched Chromium: user agent with matching client hints, locale, timezone, screen, navigator values and WebGL strings. The values are read back from the page after the first navigation and recorded under `transport_facts.fingerprint` in the run metadata. Never applied over the Scraping Browser API: a typed `--cdp-endpoint` with `--fingerprint` exits 2, and an endpoint from `.env` is ignored for that run. A missing key exits 2; a Fingerprint API refusal exits 5 before any page is fetched. The Selenium and pyppeteer engines reject the flag (exit 2).
 
 ### Changed
